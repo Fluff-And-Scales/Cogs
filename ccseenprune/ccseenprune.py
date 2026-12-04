@@ -17,58 +17,46 @@ class CCSeenPrune(commands.Cog):
 			enabled=True,
 			channels={},
 		)
-		# Cache per (guild_id, channel_id, user_id): latest message id observed from that user
-		self._latest_user_message: dict[tuple[int, int, int], int] = {}
-
-	def _cache_key(self, guild_id: int, channel_id: int, user_id: int) -> tuple[int, int, int]:
-		return guild_id, channel_id, user_id
 
 	async def _is_channel_configured(self, guild: discord.Guild, channel_id: int) -> bool:
 		channels = await self.config.guild(guild).channels()
 		entry = channels.get(str(channel_id), {})
 		return bool(entry.get("enabled", False))
 
-	async def _has_intervening_other_user_message(
+	async def _find_latest_other_user_message_id(
 		self,
 		channel: discord.TextChannel,
 		author_id: int,
-		previous_message_id: int,
 		current_message_id: int,
-	) -> bool:
-		after_obj = discord.Object(id=previous_message_id)
+	) -> Optional[int]:
 		with contextlib.suppress(discord.Forbidden, discord.HTTPException):
-			async for candidate in channel.history(limit=100, after=after_obj, before=discord.Object(id=current_message_id)):
+			async for candidate in channel.history(limit=100, before=discord.Object(id=current_message_id)):
 				if candidate.author.id != author_id:
-					return True
-		return False
+					return candidate.id
+		return None
 
-	async def _prune_previous_message_if_seen(self, message: discord.Message) -> None:
+	async def _prune_seen_messages_for_user(self, message: discord.Message) -> None:
 		if message.guild is None:
 			return
 		if not await self._is_channel_configured(message.guild, message.channel.id):
 			return
 
-		key = self._cache_key(message.guild.id, message.channel.id, message.author.id)
-		previous_message_id = self._latest_user_message.get(key)
-		# Always update to latest post first, so repeated posts move the window forward.
-		self._latest_user_message[key] = message.id
-
-		if previous_message_id is None or previous_message_id == message.id:
-			return
-
-		if not await self._has_intervening_other_user_message(
+		cutoff_message_id = await self._find_latest_other_user_message_id(
 			message.channel,
 			message.author.id,
-			previous_message_id,
 			message.id,
-		):
+		)
+		if cutoff_message_id is None:
 			return
 
-		with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
-			old_message = await message.channel.fetch_message(previous_message_id)
-			if old_message.author.id != message.author.id:
-				return
-			await old_message.delete()
+		with contextlib.suppress(discord.Forbidden, discord.HTTPException):
+			async for candidate in message.channel.history(limit=1000, before=discord.Object(id=cutoff_message_id)):
+				if candidate.author.id != message.author.id:
+					continue
+				if candidate.pinned:
+					continue
+				with contextlib.suppress(discord.NotFound, discord.Forbidden, discord.HTTPException):
+					await candidate.delete()
 
 	@commands.Cog.listener()
 	async def on_message(self, message: discord.Message) -> None:
@@ -77,16 +65,8 @@ class CCSeenPrune(commands.Cog):
 		if not await self.config.guild(message.guild).enabled():
 			return
 
-		# Deletion decision uses what has already been seen in-channel.
-		await self._prune_previous_message_if_seen(message)
-
-	@commands.Cog.listener()
-	async def on_message_delete(self, message: discord.Message) -> None:
-		if message.guild is None:
-			return
-		key = self._cache_key(message.guild.id, message.channel.id, message.author.id)
-		if self._latest_user_message.get(key) == message.id:
-			self._latest_user_message.pop(key, None)
+		# Deletion decision uses intervening messages from other users as seen-gating.
+		await self._prune_seen_messages_for_user(message)
 
 	@commands.group(invoke_without_command=True)
 	@commands.guild_only()
