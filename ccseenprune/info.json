@@ -1,0 +1,8 @@
+{
+  "author": ["Dralzin"],
+  "description": "Auto-delete a user's previous seen messages in configured channels when they post again.",
+  "install_msg": "CCSeenPrune loaded.",
+  "short": "Seen-gated previous-message pruning per channel.",
+  "tags": ["redbot", "cleanup", "moderation", "automation"],
+  "type": "COG"
+}
