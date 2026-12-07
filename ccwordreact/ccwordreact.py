@@ -6,7 +6,7 @@ import re
 import time
 import unicodedata
 from collections import defaultdict
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import discord
 from redbot.core import Config, commands
@@ -41,6 +41,7 @@ class CCWordReact(commands.Cog):
 			triggers=[],
 			output_channels={"text": None, "image": None},
 			global_cooldown_seconds=0.0,
+			excluded_channel_ids=[],
 		)
 		self._pending_trigger_responses: dict[int, list[float]] = defaultdict(list)
 
@@ -377,6 +378,12 @@ class CCWordReact(commands.Cog):
 			return
 
 		guild_conf = self.config.guild(message.guild)
+		excluded_channel_ids = await guild_conf.excluded_channel_ids()
+		if message.channel.id in excluded_channel_ids or (
+			isinstance(message.channel, discord.Thread) and message.channel.parent_id in excluded_channel_ids
+		):
+			return
+
 		triggers = await guild_conf.triggers()
 		if not triggers:
 			return
@@ -563,6 +570,63 @@ class CCWordReact(commands.Cog):
 		seconds = max(0.0, float(seconds))
 		await self.config.guild(ctx.guild).global_cooldown_seconds.set(seconds)
 		await ctx.send(f"Global cooldown set to {seconds:g}s.")
+
+	@ccwordreactset.group(name="channels", invoke_without_command=True)
+	async def ccwordreactset_channels(self, ctx: commands.Context) -> None:
+		"""Manage channels excluded from monitoring, including their threads."""
+		if ctx.invoked_subcommand is None:
+			await ctx.send_help()
+
+	@ccwordreactset_channels.command(name="add")
+	async def ccwordreactset_channels_add(
+		self, ctx: commands.Context,
+		channel: Union[discord.TextChannel, discord.VoiceChannel, discord.StageChannel, discord.ForumChannel, discord.Thread],
+	) -> None:
+		"""Exclude a channel or thread from monitoring; channel exclusions include threads."""
+		added = False
+		async with self.config.guild(ctx.guild).excluded_channel_ids() as excluded:
+			if channel.id not in excluded:
+				excluded.append(channel.id)
+				added = True
+		if added:
+			await ctx.send(f"{channel.mention} and any threads are excluded from monitoring.")
+		else:
+			await ctx.send(f"{channel.mention} is already excluded from monitoring.")
+
+	@ccwordreactset_channels.command(name="remove")
+	async def ccwordreactset_channels_remove(
+		self, ctx: commands.Context,
+		channel: Union[discord.TextChannel, discord.VoiceChannel, discord.StageChannel, discord.ForumChannel, discord.Thread],
+	) -> None:
+		"""Remove a channel from the monitoring exclusion list."""
+		removed = False
+		async with self.config.guild(ctx.guild).excluded_channel_ids() as excluded:
+			if channel.id in excluded:
+				excluded.remove(channel.id)
+				removed = True
+		if removed:
+			await ctx.send(f"{channel.mention} was removed from the exclusion list. A thread may still be excluded by its parent channel.")
+		else:
+			await ctx.send(f"{channel.mention} was not in the exclusion list.")
+
+	@ccwordreactset_channels.command(name="list")
+	async def ccwordreactset_channels_list(self, ctx: commands.Context) -> None:
+		"""List channels excluded from monitoring."""
+		excluded = await self.config.guild(ctx.guild).excluded_channel_ids()
+		if not excluded:
+			await ctx.send("No channels are excluded from monitoring.")
+			return
+		lines = []
+		for channel_id in excluded:
+			channel = ctx.guild.get_channel_or_thread(channel_id)
+			lines.append(channel.mention if channel is not None else f"Channel ID {channel_id}")
+		await ctx.send("Excluded channels (including their threads):\n- " + "\n- ".join(lines))
+
+	@ccwordreactset_channels.command(name="clear")
+	async def ccwordreactset_channels_clear(self, ctx: commands.Context) -> None:
+		"""Clear all channel exclusions."""
+		await self.config.guild(ctx.guild).excluded_channel_ids.set([])
+		await ctx.send("Channel exclusions cleared; all channels can be monitored.")
 
 	@ccwordreactset.group(name="output", invoke_without_command=True)
 	async def ccwordreactset_output(self, ctx: commands.Context) -> None:
